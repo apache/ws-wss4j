@@ -192,7 +192,13 @@ public final class OpenSAMLUtil {
     }
 
     /**
-     * Convert a SAML Assertion from a DOM Element to an XMLObject
+     * Convert a SAML Assertion from a DOM Element to an XMLObject.
+     *
+     * Before unmarshalling, adjacent Text nodes in the given subtree are merged (by normalizing
+     * it), as the unmarshaller only keeps the last Text node of a value. A value split into several
+     * Text nodes (e.g. by a non-coalescing StAX parser around a character reference) could
+     * otherwise be read as a suffix of itself, while a signature over it still verifies. This
+     * modifies the DOM in place, but does not change its canonical form.
      *
      * @param root of type Element
      * @return XMLObject
@@ -204,6 +210,7 @@ public final class OpenSAMLUtil {
             throw new WSSecurityException(WSSecurityException.ErrorCode.FAILURE, "empty",
                                           new Object[] {"Error unmarshalling a SAML assertion"});
         }
+        root.normalize();
         Unmarshaller unmarshaller = unmarshallerFactory.getUnmarshaller(root);
         if (unmarshaller == null) {
             LOG.debug("Unable to find an unmarshaller for element: " + root.getLocalName());

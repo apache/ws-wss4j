@@ -20,6 +20,7 @@
 package org.apache.wss4j.common.saml;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.util.ServiceLoader;
@@ -32,6 +33,8 @@ import javax.xml.validation.Schema;
 
 import net.shibboleth.shared.xml.ParserPool;
 import net.shibboleth.shared.xml.impl.BasicParserPool;
+import org.apache.wss4j.common.ext.WSSecurityException;
+import org.apache.xml.security.c14n.Canonicalizer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.opensaml.core.config.ConfigurationService;
@@ -39,10 +42,16 @@ import org.opensaml.core.config.Initializer;
 import org.opensaml.core.config.provider.MapBasedConfiguration;
 import org.opensaml.core.xml.config.XMLObjectProviderRegistry;
 import org.opensaml.core.xml.config.XMLObjectProviderRegistrySupport;
+import org.opensaml.core.xml.schema.XSString;
 import org.opensaml.saml.saml2.core.Assertion;
 import org.opensaml.xmlsec.config.DecryptionParserPool;
 import org.opensaml.xmlsec.signature.X509Certificate;
+import org.w3c.dom.Document;
+import org.w3c.dom.Element;
+import org.w3c.dom.Node;
+import org.w3c.dom.Text;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -146,6 +155,102 @@ public class OpenSAMLUtilTest {
         assertRejectsDoctype(decryptionParserPool.getParserPool());
 
         new org.opensaml.saml.saml2.encryption.Decrypter(null, null, null);
+    }
+
+    // A value read from a DOM must be the whole value, however its character data is split
+    // into nodes, as the XML signature over it only covers the canonical form
+
+    private static final String SAML2_NS = "urn:oasis:names:tc:SAML:2.0:assertion";
+    private static final String PREFIX = "x".repeat(64);
+    private static final String NAME = PREFIX + "admin";
+
+    @Test
+    public void testFromDomSplitTextNodes() throws Exception {
+        Document doc = parseAssertion(NAME, NAME);
+        // e.g. as a non-coalescing StAX parser creates them around a character reference
+        ((Text) getElement(doc, "NameID").getFirstChild()).splitText(PREFIX.length());
+        ((Text) getElement(doc, "AttributeValue").getFirstChild()).splitText(PREFIX.length());
+
+        assertValuesAfterFromDom(doc, NAME, NAME);
+    }
+
+    @Test
+    public void testFromDomManySplitTextNodes() throws Exception {
+        Document doc = parseAssertion(NAME, NAME);
+        Text text = (Text) getElement(doc, "NameID").getFirstChild();
+        for (int i = 0; i < NAME.length() - 1; i++) {
+            text = text.splitText(1);
+        }
+        assertEquals(NAME.length(), getElement(doc, "NameID").getChildNodes().getLength());
+
+        assertValuesAfterFromDom(doc, NAME, NAME);
+    }
+
+    @Test
+    public void testFromDomComment() throws Exception {
+        // A value split by a comment is rejected, rather than read as one of its parts
+        Document doc = parseAssertion(PREFIX + "a<!--x-->dmin", NAME);
+        OpenSAMLUtil.initSamlEngine();
+
+        assertThrows(WSSecurityException.class, () -> OpenSAMLUtil.fromDom(doc.getDocumentElement()));
+    }
+
+    @Test
+    public void testFromDomShortValues() throws Exception {
+        Document doc = parseAssertion("admin", "admin");
+        ((Text) getElement(doc, "NameID").getFirstChild()).splitText(1);
+        ((Text) getElement(doc, "AttributeValue").getFirstChild()).splitText(1);
+
+        assertValuesAfterFromDom(doc, "admin", "admin");
+    }
+
+    private static Document parseAssertion(String nameIdContent, String attributeValueContent) throws Exception {
+        String xml = "<saml2:Assertion xmlns:saml2=\"" + SAML2_NS + "\""
+            + " xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\""
+            + " xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\""
+            + " ID=\"_1\" IssueInstant=\"2026-01-01T00:00:00.000Z\" Version=\"2.0\">\n"
+            + "  <saml2:Issuer>www.example.com</saml2:Issuer>\n"
+            + "  <saml2:Subject><saml2:NameID>" + nameIdContent + "</saml2:NameID></saml2:Subject>\n"
+            + "  <saml2:AttributeStatement><saml2:Attribute Name=\"name\"><?pi data?>\n"
+            + "    <saml2:AttributeValue xsi:type=\"xsd:string\">" + attributeValueContent + "</saml2:AttributeValue>\n"
+            + "  </saml2:Attribute></saml2:AttributeStatement>\n"
+            + "</saml2:Assertion>";
+        DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+        factory.setNamespaceAware(true);
+        factory.setCoalescing(false);
+        factory.setIgnoringComments(false);
+        return factory.newDocumentBuilder().parse(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    private static Element getElement(Document doc, String localName) {
+        return (Element) doc.getElementsByTagNameNS(SAML2_NS, localName).item(0);
+    }
+
+    private static void assertValuesAfterFromDom(Document doc, String nameId, String attributeValue)
+        throws Exception {
+        OpenSAMLUtil.initSamlEngine();
+        String canonicalBefore = canonicalize(doc.getDocumentElement());
+
+        Assertion assertion = (Assertion) OpenSAMLUtil.fromDom(doc.getDocumentElement());
+
+        assertEquals(nameId, assertion.getSubject().getNameID().getValue());
+        XSString value = (XSString) assertion.getAttributeStatements().get(0).getAttributes().get(0)
+            .getAttributeValues().get(0);
+        assertEquals(attributeValue, value.getValue());
+
+        // Each run of character data is now a single Text node
+        assertEquals(Node.TEXT_NODE, getElement(doc, "NameID").getFirstChild().getNodeType());
+        assertEquals(nameId, getElement(doc, "NameID").getFirstChild().getNodeValue());
+        assertEquals(attributeValue, getElement(doc, "AttributeValue").getFirstChild().getNodeValue());
+
+        // and the canonical form, which a signature covers, is unchanged
+        assertEquals(canonicalBefore, canonicalize(doc.getDocumentElement()));
+    }
+
+    private static String canonicalize(Element element) throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        Canonicalizer.getInstance(Canonicalizer.ALGO_ID_C14N_EXCL_OMIT_COMMENTS).canonicalizeSubtree(element, out);
+        return out.toString(StandardCharsets.UTF_8);
     }
 
     private static void assertRejectsDoctype(ParserPool parserPool) {
