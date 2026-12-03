@@ -228,9 +228,11 @@ public class WSSSignatureEndingOutputProcessor extends AbstractSignatureEndingOu
                     attributes.add(createAttribute(WSSConstants.ATT_NULL_Algorithm, transform));
                     createStartElementAndOutputAsEvent(subOutputProcessorChain, WSSConstants.TAG_dsig_Transform, false, attributes);
 
+                    //only an exclusive canonicalization Transform takes a PrefixList, and one is only
+                    //computed for exclusive canonicalization without comments
                     if (getSecurityProperties().isAddExcC14NInclusivePrefixes()
-                            && !WSSConstants.SWA_ATTACHMENT_CONTENT_SIG_TRANS.equals(transform)
-                            && !WSSConstants.SWA_ATTACHMENT_COMPLETE_SIG_TRANS.equals(transform)) {
+                            && XMLSecurityConstants.NS_C14N_EXCL_OMIT_COMMENTS.equals(transform)
+                            && signaturePartDef.getInclusiveNamespacesPrefixes() != null) {
                         attributes = new ArrayList<>(1);
                         attributes.add(createAttribute(XMLSecurityConstants.ATT_NULL_PrefixList,
                                                        signaturePartDef.getInclusiveNamespacesPrefixes()));
