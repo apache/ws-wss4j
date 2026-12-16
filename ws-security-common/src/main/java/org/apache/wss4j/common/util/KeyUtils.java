@@ -19,10 +19,13 @@
 
 package org.apache.wss4j.common.util;
 
+import org.apache.wss4j.common.WSS4JConstants;
 import org.apache.wss4j.common.ext.WSSecurityException;
 import org.apache.xml.security.algorithms.JCEMapper;
 import org.apache.xml.security.encryption.XMLCipher;
+import org.apache.xml.security.exceptions.DERDecodingException;
 import org.apache.xml.security.signature.XMLSignature;
+import org.apache.xml.security.utils.DERDecoderUtils;
 import org.apache.xml.security.utils.JavaUtils;
 
 import javax.crypto.Cipher;
@@ -33,6 +36,7 @@ import javax.crypto.spec.SecretKeySpec;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.NoSuchProviderException;
+import java.security.PublicKey;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -258,6 +262,62 @@ public final class KeyUtils {
                 WSSecurityException.ErrorCode.UNSUPPORTED_ALGORITHM, ex, "unsupportedKeyTransp",
                 new Object[]{"No such provider \"" + JCEMapper.getProviderId() + "\" for \"" + keyAlgorithm + "\""});
         }
+    }
+
+    /**
+     * Returns the AES KeyWrap algorithm URI matching the given key length, used as the
+     * data-encapsulation algorithm for KEM-based (e.g. ML-KEM) key transport.
+     *
+     * @param keyBytes the key length in bytes (16, 24, or 32)
+     * @return the matching AES KeyWrap algorithm URI
+     */
+    public static String getAesKeyWrapAlgorithmForKeyLength(int keyBytes) {
+        switch (keyBytes) {
+            case 16:
+                return WSS4JConstants.KEYWRAP_AES128;
+            case 24:
+                return WSS4JConstants.KEYWRAP_AES192;
+            case 32:
+                return WSS4JConstants.KEYWRAP_AES256;
+            default:
+                throw new IllegalArgumentException("Unsupported key length for AES KeyWrap: " + keyBytes);
+        }
+    }
+
+    /**
+     * The parameter set names of the ML-DSA (FIPS 204) and ML-KEM (FIPS 203) algorithm OIDs.
+     */
+    private static final Map<String, String> PQC_PARAMETER_SETS_BY_OID = Map.of(
+            "2.16.840.1.101.3.4.3.17", "ML-DSA-44",
+            "2.16.840.1.101.3.4.3.18", "ML-DSA-65",
+            "2.16.840.1.101.3.4.3.19", "ML-DSA-87",
+            "2.16.840.1.101.3.4.4.1", "ML-KEM-512",
+            "2.16.840.1.101.3.4.4.2", "ML-KEM-768",
+            "2.16.840.1.101.3.4.4.3", "ML-KEM-1024");
+
+    /**
+     * Returns the algorithm name of a public key, with the parameter set for ML-DSA and ML-KEM keys:
+     * e.g. "ML-DSA-65" both for BouncyCastle keys, which are named after their parameter set, and for
+     * JDK keys, which are named "ML-DSA" and whose parameter set is taken from the algorithm OID of
+     * their X.509 encoding.
+     *
+     * @param publicKey the public key
+     * @return the algorithm name of the key
+     */
+    public static String getKeyAlgorithm(PublicKey publicKey) {
+        String algorithm = publicKey.getAlgorithm();
+        if ("ML-DSA".equalsIgnoreCase(algorithm) || "ML-KEM".equalsIgnoreCase(algorithm)) {
+            try {
+                String parameterSet =
+                    PQC_PARAMETER_SETS_BY_OID.get(DERDecoderUtils.getAlgorithmIdFromPublicKey(publicKey));
+                if (parameterSet != null) {
+                    return parameterSet;
+                }
+            } catch (DERDecodingException e) {
+                LOG.debug("Cannot read the algorithm OID of the {} key", algorithm, e);
+            }
+        }
+        return algorithm;
     }
 
     /**

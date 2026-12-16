@@ -40,7 +40,9 @@ import org.apache.xml.security.encryption.KeyDerivationMethod;
 import org.apache.xml.security.encryption.XMLCipherUtil;
 import org.apache.xml.security.encryption.keys.RecipientKeyInfo;
 import org.apache.xml.security.encryption.keys.content.AgreementMethodImpl;
+import org.apache.xml.security.encryption.keys.content.derivedKey.KeyDerivationMethodImpl;
 import org.apache.xml.security.encryption.params.KeyAgreementParameters;
+import org.apache.xml.security.encryption.params.KeyDerivationParameters;
 import org.apache.xml.security.exceptions.XMLSecurityException;
 import org.apache.xml.security.keys.content.keyvalues.DSAKeyValue;
 import org.apache.xml.security.keys.content.keyvalues.ECKeyValue;
@@ -362,6 +364,9 @@ public class EncryptedKeyProcessor implements Processor {
         Element encryptedKeyElement,
         PrivateKey privateKey
     ) throws WSSecurityException {
+        if (EncryptionConstants.ALGO_ID_KEYTRANSPORT_GENERIC_HYBRID.equals(encryptedKeyTransportMethod)) {
+            return decapsulateGenericHybrid(encryptedKeyElement, privateKey, encryptedEphemeralKey, refList, wsDocInfo);
+        }
         if (data.getDecCrypto() == null) {
             throw new WSSecurityException(WSSecurityException.ErrorCode.FAILURE, "noDecCryptoFile");
         }
@@ -439,6 +444,78 @@ public class EncryptedKeyProcessor implements Processor {
         } catch (InvalidKeyException | NoSuchAlgorithmException ex) {
             throw new WSSecurityException(WSSecurityException.ErrorCode.FAILED_CHECK, ex);
         }
+    }
+
+    /**
+     * Performs ML-KEM (FIPS 203) key transport decryption using the W3C "XML Security:
+     * Generic Hybrid Cipher" structure (https://www.w3.org/TR/xmlsec-generic-hybrid/), as
+     * Santuario does: parses the KEM algorithm, key-derivation method, and data-encapsulation
+     * (AES-KeyWrap) algorithm out of the nested {@code ghc:GenericHybridCipherMethod}
+     * structure, splits the leading KEM encapsulation off {@code combinedCiphertext},
+     * decapsulates it to derive the wrap key, and AES-Unwraps the remaining bytes to recover
+     * the real CEK. The wrap key length comes from the data-encapsulation algorithm, and an
+     * optional {@code ghc:KeyLen} must agree with it. If the unwrap fails, a random key is
+     * returned, as for RSA key transport.
+     */
+    private static byte[] decapsulateGenericHybrid(Element encryptedKeyElement, PrivateKey privateKey,
+                                                    byte[] combinedCiphertext, Element refList,
+                                                    WSDocInfo wsDocInfo)
+            throws WSSecurityException {
+        org.apache.xml.security.utils.KeyUtils.KemDecapsulation kemResult;
+        String dataEncapsulationAlgo;
+        try {
+            Element encryptionMethodElement = getChild(encryptedKeyElement, WSConstants.ENC_NS,
+                    "EncryptionMethod");
+            Element genericHybridCipherMethodElement = getChild(encryptionMethodElement,
+                    EncryptionConstants.EncryptionSpecGHCNS, EncryptionConstants._TAG_GENERICHYBRIDCIPHERMETHOD);
+            Element keyEncapsulationMethodElement = getChild(genericHybridCipherMethodElement,
+                    EncryptionConstants.EncryptionSpecGHCNS, EncryptionConstants._TAG_KEYENCAPSULATIONMETHOD);
+            Element dataEncapsulationMethodElement = getChild(genericHybridCipherMethodElement,
+                    EncryptionConstants.EncryptionSpecGHCNS, EncryptionConstants._TAG_DATAENCAPSULATIONMETHOD);
+            Element keyDerivationMethodElement = getChild(keyEncapsulationMethodElement,
+                    EncryptionConstants.EncryptionSpec11NS, EncryptionConstants._TAG_KEYDERIVATIONMETHOD);
+
+            String kemAlgo = keyEncapsulationMethodElement.getAttributeNS(null, "Algorithm");
+            dataEncapsulationAlgo = dataEncapsulationMethodElement.getAttributeNS(null, "Algorithm");
+
+            // restricted to AES-KeyWrap
+            int keyBitLength = org.apache.xml.security.utils.KeyUtils.getAESKeyBitSizeForWrapAlgorithm(dataEncapsulationAlgo);
+            Element keyLenElement = XMLUtils.getDirectChildElement(keyEncapsulationMethodElement,
+                    EncryptionConstants._TAG_KEYLEN, EncryptionConstants.EncryptionSpecGHCNS);
+            if (keyLenElement != null && !String.valueOf(keyBitLength / 8).equals(
+                    keyLenElement.getTextContent() == null ? null : keyLenElement.getTextContent().trim())) {
+                throw new WSSecurityException(WSSecurityException.ErrorCode.UNSUPPORTED_ALGORITHM, "badEncAlgo",
+                        new Object[] {"ghc:KeyLen does not match " + dataEncapsulationAlgo});
+            }
+            KeyDerivationMethodImpl keyDerivationMethod = new KeyDerivationMethodImpl(keyDerivationMethodElement, null);
+            KeyDerivationParameters kdfParams =
+                    XMLCipherUtil.constructKeyDerivationParameter(keyDerivationMethod, keyBitLength);
+
+            // rejects a KEM algorithm that is not ML-KEM, and a CipherValue shorter than the encapsulation
+            kemResult = org.apache.xml.security.utils.KeyUtils.kemDecapsulate(privateKey, kemAlgo, combinedCiphertext, kdfParams);
+        } catch (WSSecurityException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new WSSecurityException(WSSecurityException.ErrorCode.FAILED_CHECK, e);
+        }
+
+        // ML-KEM decapsulation does not fail for a wrong ciphertext or key, so only the unwrap can
+        try {
+            Cipher cipher = Cipher.getInstance(JCEMapper.translateURItoJCEID(dataEncapsulationAlgo));
+            cipher.init(Cipher.UNWRAP_MODE, kemResult.getWrapKey());
+            return cipher.unwrap(kemResult.getWrappedKey(), "AES", Cipher.SECRET_KEY).getEncoded();
+        } catch (GeneralSecurityException e) {
+            return getRandomKey(refList, wsDocInfo);
+        }
+    }
+
+    private static Element getChild(Element parent, String namespace, String localName)
+            throws WSSecurityException {
+        Element child = XMLUtils.getDirectChildElement(parent, localName, namespace);
+        if (child == null) {
+            throw new WSSecurityException(WSSecurityException.ErrorCode.UNSUPPORTED_ALGORITHM, "noEncAlgo");
+        }
+        return child;
     }
 
     /**
@@ -850,10 +927,11 @@ public class EncryptedKeyProcessor implements Processor {
                 bspEnforcer.handleBSPRule(BSPRule.R5625);
             }
         } else {
-            // EncryptionAlgorithm must be RSA15, or RSAOEP.
+            // EncryptionAlgorithm must be RSA15, RSAOAEP, or Generic Hybrid Cipher (ML-KEM) (BSP R5621).
             if (!(WSConstants.KEYTRANSPORT_RSA15.equals(encAlgo)
                     || WSConstants.KEYTRANSPORT_RSAOAEP.equals(encAlgo)
-                    || WSConstants.KEYTRANSPORT_RSAOAEP_XENC11.equals(encAlgo))) {
+                    || WSConstants.KEYTRANSPORT_RSAOAEP_XENC11.equals(encAlgo)
+                    || EncryptionConstants.ALGO_ID_KEYTRANSPORT_GENERIC_HYBRID.equals(encAlgo))) {
                 bspEnforcer.handleBSPRule(BSPRule.R5621);
             }
         }
