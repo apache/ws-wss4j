@@ -273,7 +273,7 @@ public class WSSecSignatureSAML extends WSSecSignature {
                 );
             }
 
-            String pubKeyAlgo = key.getAlgorithm();
+            String pubKeyAlgo = KeyUtils.getKeyAlgorithm(key);
             LOG.debug("automatic sig algo detection: {}", pubKeyAlgo);
             if (pubKeyAlgo.equalsIgnoreCase("DSA")) {
                 setSignatureAlgorithm(WSConstants.DSA);

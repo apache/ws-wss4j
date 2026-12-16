@@ -19,12 +19,16 @@
 
 package org.apache.wss4j.dom.message;
 
+import java.io.ByteArrayInputStream;
 import java.math.BigInteger;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.KeyStore;
+import java.security.Provider;
 import java.security.Security;
+import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
+import java.security.spec.NamedParameterSpec;
 import java.util.Date;
 import java.util.List;
 
@@ -54,6 +58,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.w3c.dom.Document;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -61,8 +66,9 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 /**
  * Tests for ML-DSA (FIPS 204) WS-Security signatures.
  *
- * <p>Requires BouncyCastle 1.81+ and Santuario xmlsec 4.0.5-SNAPSHOT (or later)
- * which adds {@code DOMMLDSASignatureMethod} support for ML-DSA URIs.
+ * <p>Requires BouncyCastle 1.81+ and Santuario xmlsec 4.0.5 (or later), which adds the
+ * ML-DSA signature methods. The JDK ML-DSA key test also needs a JDK with an ML-DSA provider
+ * (24+, 21.0.13+ or 17.0.21+).
  */
 public class PQCSignatureTest {
 
@@ -148,15 +154,67 @@ public class PQCSignatureTest {
             verifiedCert.getSubjectX500Principal().getName());
     }
 
+    /**
+     * Signs with an ML-DSA key of the JDK's own provider (JDK 24+, 21.0.13+ or 17.0.21+), whose
+     * keys and certificate public keys are named just "ML-DSA", without setting the signature
+     * algorithm: WSSecSignature must detect the parameter set from the key encoding.
+     */
+    @ParameterizedTest
+    @CsvSource({
+        "ML-DSA-44," + WSS4JConstants.ML_DSA_44,
+        "ML-DSA-65," + WSS4JConstants.ML_DSA_65,
+        "ML-DSA-87," + WSS4JConstants.ML_DSA_87
+    })
+    public void testJDKMLDSAKeySignatureAlgorithmDetected(String jcaName, String sigAlgoUri) throws Exception {
+        assumeTrue(bcAvailable, "building the certificate requires BouncyCastle 1.81+");
+        Provider jdkProvider = Security.getProvider("SUN");
+        assumeTrue(jdkProvider != null && jdkProvider.getService("KeyPairGenerator", "ML-DSA") != null,
+            "the JDK has no ML-DSA provider");
+
+        KeyPairGenerator kpg = KeyPairGenerator.getInstance("ML-DSA", jdkProvider);
+        kpg.initialize(new NamedParameterSpec(jcaName));
+        KeyPair kp = kpg.generateKeyPair();
+        // the certificate as the JDK parses it, so that its public key is the JDK's
+        X509Certificate cert = (X509Certificate) CertificateFactory.getInstance("X.509")
+            .generateCertificate(new ByteArrayInputStream(buildSelfSignedCert(kp, jcaName, jdkProvider).getEncoded()));
+        assertEquals("ML-DSA", cert.getPublicKey().getAlgorithm());
+
+        KeyStore ks = KeyStore.getInstance("PKCS12");
+        ks.load(null, KS_PASSWORD);
+        ks.setKeyEntry(ML_DSA_ALIAS, kp.getPrivate(), KS_PASSWORD, new java.security.cert.Certificate[]{cert});
+        Merlin crypto = new Merlin();
+        crypto.setKeyStore(ks);
+
+        Document doc = SOAPUtil.toSOAPPart(SOAPUtil.SAMPLE_SOAP_MSG);
+        WSSecHeader secHeader = new WSSecHeader(doc);
+        secHeader.insertSecurityHeader();
+        WSSecSignature builder = new WSSecSignature(secHeader);
+        builder.setUserInfo(ML_DSA_ALIAS, new String(KS_PASSWORD));
+        builder.setKeyIdentifierType(WSConstants.BST_DIRECT_REFERENCE);
+        Document signedDoc = builder.build(crypto);
+        assertEquals(sigAlgoUri, builder.getSignatureAlgorithm());
+
+        RequestData reqData = new RequestData();
+        reqData.setSigVerCrypto(crypto);
+        reqData.setWssConfig(WSSConfig.getNewInstance());
+        WSHandlerResult results = new WSSecurityEngine().processSecurityHeader(signedDoc, reqData);
+        assertNotNull(results.getActionResults().get(WSConstants.SIGN), "Engine must produce a SIGN result");
+    }
+
     // ---- helpers -------------------------------------------------------
 
     private static X509Certificate buildSelfSignedCert(KeyPair kp, String jcaName)
+            throws Exception {
+        return buildSelfSignedCert(kp, jcaName, Security.getProvider("BC"));
+    }
+
+    private static X509Certificate buildSelfSignedCert(KeyPair kp, String jcaName, Provider signerProvider)
             throws Exception {
         X500Name subject = new X500Name("CN=" + jcaName + " Test, O=WSS4J PQC Test");
         Date notBefore = new Date();
         Date notAfter = new Date(notBefore.getTime() + 365L * 86_400_000L);
         ContentSigner signer = new JcaContentSignerBuilder(jcaName)
-            .setProvider("BC").build(kp.getPrivate());
+            .setProvider(signerProvider).build(kp.getPrivate());
         return new JcaX509CertificateConverter()
             .setProvider("BC")
             .getCertificate(new JcaX509v3CertificateBuilder(

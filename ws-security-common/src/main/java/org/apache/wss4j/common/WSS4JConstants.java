@@ -193,7 +193,9 @@ public class WSS4JConstants {
 
     // URIs for ML-KEM (FIPS 203) key-encapsulation transport, per
     // draft-eastlake-rfc9231bis-xmlsec-uris-09 section 3.6.9.
-    // Used as EncryptionMethod/@Algorithm on the xenc:EncryptedKey element.
+    // Configure them as the key transport algorithm. On the wire, as in Santuario, the
+    // xenc:EncryptedKey uses the Generic Hybrid Cipher: the EncryptionMethod algorithm is
+    // generic-hybrid, and the ML-KEM URI goes in ghc:KeyEncapsulationMethod/@Algorithm.
     public static final String KEYTRANSPORT_ML_KEM_512 =
             "http://www.w3.org/2026/08/xmldsig-more#ml-kem-512";
     public static final String KEYTRANSPORT_ML_KEM_768 =

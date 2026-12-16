@@ -104,7 +104,7 @@ public class PQCEncryptionStaxTest extends AbstractTestBase {
         WSS4JConstants.KEYTRANSPORT_ML_KEM_1024 + ",ML-KEM-1024"
     })
     public void testMLKEMStaxEncryptStaxDecrypt(String keyTransportUri, String jcaAlgorithm) throws Exception {
-        Assumptions.assumeTrue(mlKemAvailable, "ML-KEM requires BouncyCastle 1.84+ and Java 21+ (javax.crypto.KEM)");
+        Assumptions.assumeTrue(mlKemAvailable, "ML-KEM requires BouncyCastle 1.84+ and javax.crypto.KEM (Java 21+, or 17.0.13+)");
 
         KeyPair kp = keyPairs.get(jcaAlgorithm);
 

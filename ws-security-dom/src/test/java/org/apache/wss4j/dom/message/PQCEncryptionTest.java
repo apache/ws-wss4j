@@ -36,6 +36,7 @@ import org.apache.wss4j.common.WSS4JConstants;
 import org.apache.wss4j.common.crypto.Crypto;
 import org.apache.wss4j.common.crypto.Merlin;
 import org.apache.wss4j.common.ext.WSPasswordCallback;
+import org.apache.wss4j.common.ext.WSSecurityException;
 import org.apache.wss4j.common.util.SOAPUtil;
 import org.apache.wss4j.common.util.XMLUtils;
 import org.apache.wss4j.dom.WSConstants;
@@ -60,7 +61,9 @@ import org.junit.jupiter.api.Test;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -72,8 +75,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * and the (independently generated) content-encryption key is AES-KeyWrap'd with that derived
  * key - not the raw KEM shared secret used directly as the CEK.
  *
- * <p>Requires BouncyCastle 1.81+, JDK 21+ (javax.crypto.KEM, used internally by Santuario's
- * {@code KeyUtils.kemEncapsulate}/{@code kemDecapsulate}).
+ * <p>Requires BouncyCastle 1.81+ and the javax.crypto.KEM API (Java 21+, or 17.0.13+), which
+ * Santuario's {@code KeyUtils.kemEncapsulate}/{@code kemDecapsulate} use.
  */
 public class PQCEncryptionTest {
 
@@ -294,6 +297,38 @@ public class PQCEncryptionTest {
             }
         }
         assertTrue(foundBodyRef, "Decrypted data refs must include the SOAP Body");
+    }
+
+    /**
+     * A ghc:KeyLen that does not match the AES-KeyWrap data-encapsulation algorithm is rejected,
+     * as in Santuario: the wrap key length comes from the algorithm, never from KeyLen.
+     */
+    @Test
+    public void testMLKEM768KeyLenMismatchRejected() throws Exception {
+        assumeTrue(bcAvailable, "ML-KEM-768 requires BouncyCastle 1.81+");
+
+        Document doc = SOAPUtil.toSOAPPart(SOAPUtil.SAMPLE_SOAP_MSG);
+        WSSecHeader secHeader = new WSSecHeader(doc);
+        secHeader.insertSecurityHeader();
+        WSSecEncrypt wsEncrypt = new WSSecEncrypt(secHeader);
+        wsEncrypt.setSymmetricEncAlgorithm(WSConstants.AES_256_GCM);
+        wsEncrypt.setKeyEncAlgo(WSS4JConstants.KEYTRANSPORT_ML_KEM_768);
+        wsEncrypt.setKeyIdentifierType(WSConstants.ISSUER_SERIAL);
+        wsEncrypt.setUserInfo(ML_KEM_ALIAS);
+        Document encryptedDoc = wsEncrypt.build(mlKemCrypto, generateCek());
+
+        Element keyLen = (Element) encryptedDoc.getElementsByTagNameNS(
+            EncryptionConstants.EncryptionSpecGHCNS, EncryptionConstants._TAG_KEYLEN).item(0);
+        assertNotNull(keyLen, "the EncryptedKey must carry a ghc:KeyLen");
+        assertEquals("32", keyLen.getTextContent());
+        keyLen.setTextContent("16");
+
+        RequestData data = new RequestData();
+        data.setDecCrypto(mlKemCrypto);
+        data.setCallbackHandler(mlKemCallbackHandler());
+        data.setWssConfig(WSSConfig.getNewInstance());
+        assertThrows(WSSecurityException.class,
+            () -> new WSSecurityEngine().processSecurityHeader(encryptedDoc, data));
     }
 
     /**

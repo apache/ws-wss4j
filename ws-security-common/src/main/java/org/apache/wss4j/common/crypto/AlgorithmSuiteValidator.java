@@ -262,7 +262,7 @@ public class AlgorithmSuiteValidator {
                 throw new WSSecurityException(WSSecurityException.ErrorCode.INVALID_SECURITY);
             }
         } else {
-            String algo = publicKey.getAlgorithm();
+            String algo = org.apache.wss4j.common.util.KeyUtils.getKeyAlgorithm(publicKey);
             // ML-DSA and ML-KEM keys have no classical bit-length; validate by security level.
             if (algo != null && (algo.startsWith("ML-DSA-") || algo.startsWith("ML-KEM-"))) {
                 int level = pqcSecurityLevel(algo);

@@ -881,7 +881,7 @@ public class WSSecSignature extends WSSecSignatureBase {
             // data stored in the certificate.
             //
             if (sigAlgo == null) {
-                String pubKeyAlgo = certs[0].getPublicKey().getAlgorithm();
+                String pubKeyAlgo = KeyUtils.getKeyAlgorithm(certs[0].getPublicKey());
                 LOG.debug("Automatic signature algorithm detection: {}", pubKeyAlgo);
                 if (pubKeyAlgo.equalsIgnoreCase("DSA")) {
                     sigAlgo = WSConstants.DSA;
