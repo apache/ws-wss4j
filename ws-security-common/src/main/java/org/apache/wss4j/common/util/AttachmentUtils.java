@@ -247,7 +247,7 @@ public final class AttachmentUtils {
         //first part is the Mime-Header-Value
         StringBuilder stringBuilder = new StringBuilder();
         //10. lower case
-        stringBuilder.append(params[0].toLowerCase());
+        stringBuilder.append(params[0].toLowerCase(Locale.ROOT));
 
         TreeMap<String, String> paramMap = new TreeMap<>();
 
@@ -258,7 +258,7 @@ public final class AttachmentUtils {
             String param = params[i];
 
             int index = param.indexOf(EQUAL);
-            String pName = param.substring(0, index).trim().toLowerCase();
+            String pName = param.substring(0, index).trim().toLowerCase(Locale.ROOT);
             String pValue = param.substring(index + 1).trim();
 
             int idx = pName.lastIndexOf(ASTERISK);
@@ -285,7 +285,7 @@ public final class AttachmentUtils {
                     parameterValue = pValue;
                 } else {
                     if (ALL_PARAMS.contains(parameterName)) {
-                        parameterValue = parameterValue.toLowerCase();
+                        parameterValue = parameterValue.toLowerCase(Locale.ROOT);
                     }
                     paramMap.put(parameterName,
                             unquoteInnerText(
@@ -296,7 +296,7 @@ public final class AttachmentUtils {
             } else {
                 if (parameterName != null) {
                     if (ALL_PARAMS.contains(parameterName)) {
-                        parameterValue = parameterValue.toLowerCase();
+                        parameterValue = parameterValue.toLowerCase(Locale.ROOT);
                     }
                     paramMap.put(parameterName,
                             unquoteInnerText(
@@ -308,7 +308,7 @@ public final class AttachmentUtils {
                 }
 
                 if (ALL_PARAMS.contains(pName)) {
-                    pValue = pValue.toLowerCase();
+                    pValue = pValue.toLowerCase(Locale.ROOT);
                 }
                 paramMap.put(pName,
                         unquoteInnerText(
@@ -319,7 +319,7 @@ public final class AttachmentUtils {
         }
         if (parameterName != null) {
             if (ALL_PARAMS.contains(parameterName)) {
-                parameterValue = parameterValue.toLowerCase();
+                parameterValue = parameterValue.toLowerCase(Locale.ROOT);
             }
             paramMap.put(parameterName,
                     unquoteInnerText(
